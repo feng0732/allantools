@@ -125,6 +125,18 @@ if __name__ == "__main__":
     plt.loglog(taus, devC, 'bv', label='3-C-H estimate for C')
     print("TCH done.")
 
+    # Signed per-clock variances for all three clocks in one call.
+    # Unlike the deviation returns above, negative components are preserved,
+    # which exposes incompatible pairwise measurements instead of hiding them
+    # as zero noise. The components are keyed by clock identity and come with
+    # the number of samples that entered each one.
+    (taus, varA, varB, varC, nsA, nsB, nsC) = \
+        allantools.three_cornered_hat_phase_variance(
+            phaseAB, phaseBC, phaseCA, rate, t, allantools.oadev)
+    print("3CH signed variance A:", varA)
+    print("3CH signed variance B:", varB)
+    print("3CH signed variance C:", varC)
+
     # GCODEV estimates
     (taus, devA, err_a, ns_ab) = allantools.gcodev(phaseAB, phaseCA, rate=rate, taus='octave')
     print('Gcodev A', devA)

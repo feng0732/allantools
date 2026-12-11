@@ -95,3 +95,6 @@ Utilities
 .. autofunction:: edf_totdev
 .. autofunction:: edf_mtotdev
 .. autofunction:: three_cornered_hat_phase
+.. autofunction:: three_cornered_hat_phase_variance
+.. autoclass:: ThreeCorneredHatResult
+.. autoclass:: ThreeCorneredHatVarianceResult

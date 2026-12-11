@@ -23,6 +23,11 @@ __all__ = [
     'phase2radians',
     'frequency2fractional',
     'three_cornered_hat_phase',
+    'three_cornered_hat_phase_variance',
+    'three_cornered_hat_variance',
+    'three_cornered_hat_signed_variance',
+    'ThreeCorneredHatResult',
+    'ThreeCorneredHatVarianceResult',
     'noise',
     'gradev',
     'gcodev',
@@ -48,6 +53,11 @@ from .allantools import phase2frequency
 from .allantools import phase2radians
 from .allantools import frequency2fractional
 from .allantools import three_cornered_hat_phase
+from .allantools import three_cornered_hat_phase_variance
+from .allantools import three_cornered_hat_variance
+from .allantools import three_cornered_hat_signed_variance
+from .allantools import ThreeCorneredHatResult
+from .allantools import ThreeCorneredHatVarianceResult
 from .allantools import adev
 from .allantools import oadev
 from .allantools import mdev

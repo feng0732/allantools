@@ -7,6 +7,12 @@ Allan deviation tools
 Version history
 ---------------
 
+**2026.12**
+- three_cornered_hat_phase() keeps the signed variance of every clock
+  (negative components are no longer silently clamped to zero), exposed on
+  the returned result object; new three_cornered_hat_phase_variance() returns
+  the per-clock signed variances and sample counts directly.
+
 **2024.06**
 - fix import scipy.integrate.simpson
 
@@ -2233,6 +2239,322 @@ def trim_data(x):
     return x[first:last]
 
 
+class _ComponentMap(dict):
+    """dict keyed by clock/pair label that also accepts integer positions.
+
+    ``mapping["B"]`` and ``mapping[1]`` both return clock B's array, so the
+    mappings can be used either by identity or by the historical positional
+    order (A, B, C or AB, BC, CA).
+    """
+
+    def __init__(self, ordered_items):
+        dict.__init__(self, ordered_items)
+        self._positions = tuple(key for key, _ in ordered_items)
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, np.integer)) and not isinstance(key, bool):
+            key = self._positions[int(key)]
+        return dict.__getitem__(self, key)
+
+    def position(self, index):
+        """Label of the component at position ``index``."""
+        return self._positions[index]
+
+
+class ThreeCorneredHatResult(tuple):
+    """Result of :func:`three_cornered_hat_phase`.
+
+    The object is a four-element tuple ``(taus, dev_a, err_a, ns_ab)`` exactly
+    as returned historically, so existing code that unpacks or indexes it keeps
+    working. On top of that it exposes the signed variance of all three clocks,
+    indexed by the clock labels ``A``, ``B`` and ``C`` used by the method, as
+    well as the number of samples that entered each component and the measured
+    pairwise statistics.
+
+    The signed variance is *not* clamped: if the three pairwise measurements
+    are incompatible a clock component can be negative, and :attr:`variance`
+    preserves that sign. The tuple entry ``dev_a`` (and :attr:`deviation`) stays
+    non-negative as before, so a negative component shows up there as zero.
+
+    Notes
+    -----
+    The per-clock mappings are plain dicts keyed by ``"A"``, ``"B"`` and
+    ``"C"``; the pairwise mappings are keyed by ``"AB"``, ``"BC"`` and
+    ``"CA"``. The same ``"A"``/``"B"``/``"C"``/``"AB"``/... keys also work
+    through item access, e.g. ``result["B"]`` returns clock B's signed
+    variance.
+    """
+
+    _clock_names = ("A", "B", "C")
+    _pair_names = ("AB", "BC", "CA")
+
+    def __new__(cls, components):
+        legacy = (components["taus"], components["dev_a"],
+                  components["err_a"], components["ns_ab"])
+        result = tuple.__new__(cls, legacy)
+        result._init_three_cornered_hat(components)
+        return result
+
+    def __getnewargs__(self):
+        return (self._components,)
+
+    def __reduce__(self):
+        return (self.__class__, (self._components,))
+
+    def _init_three_cornered_hat(self, components):
+        self._components = components
+        self.taus = components["taus"]
+        self._variance_by_clock = _ComponentMap([
+            ("A", components["var_a"]),
+            ("B", components["var_b"]),
+            ("C", components["var_c"]),
+        ])
+        self._deviation_by_clock = _ComponentMap([
+            ("A", components["dev_a"]),
+            ("B", components["dev_b"]),
+            ("C", components["dev_c"]),
+        ])
+        self._ns_by_clock = _ComponentMap([
+            ("A", components["ns_a"]),
+            ("B", components["ns_b"]),
+            ("C", components["ns_c"]),
+        ])
+        self._error_by_clock = _ComponentMap([
+            ("A", components["err_a"]),
+            ("B", components["err_b"]),
+            ("C", components["err_c"]),
+        ])
+        self._pairwise_variance = _ComponentMap([
+            ("AB", components["var_ab"]),
+            ("BC", components["var_bc"]),
+            ("CA", components["var_ca"]),
+        ])
+        self._pairwise_deviation = _ComponentMap([
+            ("AB", components["dev_ab"]),
+            ("BC", components["dev_bc"]),
+            ("CA", components["dev_ca"]),
+        ])
+        self._pairwise_ns = _ComponentMap([
+            ("AB", components["ns_ab"]),
+            ("BC", components["ns_bc"]),
+            ("CA", components["ns_ca"]),
+        ])
+
+        # Direct attributes for the individual clocks and pairwise samples.
+        self.var_a = components["var_a"]
+        self.var_b = components["var_b"]
+        self.var_c = components["var_c"]
+        self.dev_a = components["dev_a"]
+        self.dev_b = components["dev_b"]
+        self.dev_c = components["dev_c"]
+        self.ns_a = components["ns_a"]
+        self.ns_b = components["ns_b"]
+        self.ns_c = components["ns_c"]
+        self.err_a = components["err_a"]
+        self.err_b = components["err_b"]
+        self.err_c = components["err_c"]
+        self.ns_ab = components["ns_ab"]
+        self.ns_bc = components["ns_bc"]
+        self.ns_ca = components["ns_ca"]
+
+    # -- mapping-style access ------------------------------------------------
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            name = key.strip().upper()
+            if name in self._variance_by_clock:
+                return self._variance_by_clock[name]
+            if name in self._pairwise_variance:
+                return self._pairwise_variance[name]
+            raise KeyError(key)
+        return tuple.__getitem__(self, key)
+
+    def keys(self):
+        """Clock labels in the order A, B, C."""
+        return self._clock_names
+
+    def values(self):
+        """Signed variance of every clock, in A, B, C order."""
+        return tuple(self._variance_by_clock[name]
+                     for name in self._clock_names)
+
+    def items(self):
+        """(clock label, signed variance) pairs in A, B, C order."""
+        return tuple((name, self._variance_by_clock[name])
+                     for name in self._clock_names)
+
+    def get(self, key, default=None):
+        """Return the component for ``key`` or ``default`` if absent."""
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    # -- named accessors -----------------------------------------------------
+    @property
+    def variance(self):
+        """dict: signed variance of clocks A, B and C for every tau."""
+        return self._variance_by_clock
+
+    @property
+    def variances(self):
+        """Alias of :attr:`variance`."""
+        return self._variance_by_clock
+
+    @property
+    def signed_variance(self):
+        """Alias of :attr:`variance`."""
+        return self._variance_by_clock
+
+    @property
+    def signed_variances(self):
+        """Alias of :attr:`variance`."""
+        return self._variance_by_clock
+
+    @property
+    def deviation(self):
+        """dict: non-negative deviation of each clock for every tau."""
+        return self._deviation_by_clock
+
+    @property
+    def deviations(self):
+        """Alias of :attr:`deviation`."""
+        return self._deviation_by_clock
+
+    @property
+    def ns(self):
+        """dict: number of samples entering each clock's component."""
+        return self._ns_by_clock
+
+    @property
+    def sample_counts(self):
+        """Alias of :attr:`ns`."""
+        return self._ns_by_clock
+
+    @property
+    def error(self):
+        """dict: standard error estimate of each clock's deviation."""
+        return self._error_by_clock
+
+    @property
+    def errors(self):
+        """Alias of :attr:`error`."""
+        return self._error_by_clock
+
+    @property
+    def pairwise_variance(self):
+        """dict: measured variance of the AB, BC and CA differences."""
+        return self._pairwise_variance
+
+    @property
+    def pairwise_deviation(self):
+        """dict: measured deviation of the AB, BC and CA differences."""
+        return self._pairwise_deviation
+
+    @property
+    def pairwise_ns(self):
+        """dict: number of samples behind the AB, BC and CA measurements."""
+        return self._pairwise_ns
+
+    @property
+    def pairwise(self):
+        """dict: variance of the AB, BC and CA differences (alias)."""
+        return self._pairwise_variance
+
+
+class ThreeCorneredHatVarianceResult(ThreeCorneredHatResult):
+    """Result of :func:`three_cornered_hat_phase_variance`.
+
+    A seven-element tuple ``(taus, var_a, var_b, var_c, ns_a, ns_b, ns_c)``
+    holding the signed variance of each clock and the number of samples that
+    entered it for every averaging time. All the named accessors of
+    :class:`ThreeCorneredHatResult` are available as well.
+    """
+
+    def __new__(cls, components):
+        values = (components["taus"],
+                  components["var_a"], components["var_b"], components["var_c"],
+                  components["ns_a"], components["ns_b"], components["ns_c"])
+        # Build without going through ThreeCorneredHatResult's legacy layout.
+        result = tuple.__new__(cls, values)
+        result._init_three_cornered_hat(components)
+        return result
+
+
+def _three_cornered_hat_components(phasedata_ab, phasedata_bc, phasedata_ca,
+                                   rate, taus, function):
+    """Compute the pairwise statistics and the signed clock components.
+
+    Helper for :func:`three_cornered_hat_phase` and
+    :func:`three_cornered_hat_phase_variance`. The signed variance of each
+    clock is kept as-is: an inconsistent set of pairwise measurements can
+    yield a negative component, and that sign is the information needed to
+    tell it apart from a genuinely zero contribution.
+    """
+    (tau_ab, dev_ab, err_ab, ns_ab) = function(phasedata_ab,
+                                               data_type='phase',
+                                               rate=rate, taus=taus)
+    (tau_bc, dev_bc, err_bc, ns_bc) = function(phasedata_bc,
+                                               data_type='phase',
+                                               rate=rate, taus=taus)
+    (tau_ca, dev_ca, err_ca, ns_ca) = function(phasedata_ca,
+                                               data_type='phase',
+                                               rate=rate, taus=taus)
+
+    tau_ab = np.asarray(tau_ab)
+    dev_ab = np.asarray(dev_ab, dtype=float)
+    dev_bc = np.asarray(dev_bc, dtype=float)
+    dev_ca = np.asarray(dev_ca, dtype=float)
+    ns_ab = np.asarray(ns_ab)
+    ns_bc = np.asarray(ns_bc)
+    ns_ca = np.asarray(ns_ca)
+
+    var_ab = dev_ab * dev_ab
+    var_bc = dev_bc * dev_bc
+    var_ca = dev_ca * dev_ca
+    assert len(var_ab) == len(var_bc) == len(var_ca)
+
+    # Solve the cyclic system, without discarding negative solutions. For
+    # consistent measurements these add up again to the pairwise variances;
+    # for incompatible ones the sign and size of a negative component is the
+    # evidence that the three clocks cannot be explained by independent noise.
+    var_a = 0.5 * (var_ab + var_ca - var_bc)
+    var_b = 0.5 * (var_ab + var_bc - var_ca)
+    var_c = 0.5 * (var_bc + var_ca - var_ab)
+
+    # Deviations stay non-negative so that historical callers see the same
+    # values as before (negative variances used to be clipped to zero).
+    dev_a = np.sqrt(np.maximum(var_a, 0.0))
+    dev_b = np.sqrt(np.maximum(var_b, 0.0))
+    dev_c = np.sqrt(np.maximum(var_c, 0.0))
+
+    # A clock's variance is built from the two pairwise measurements that
+    # enter it positively: A from AB and CA, B from AB and BC, C from BC and
+    # CA. The count of samples that actually entered the component is the
+    # smaller of the two, which also keeps the identity correct when the
+    # clocks are rotated. (For equal-length inputs all three counts coincide
+    # with the historical ns_ab, so the legacy output is unchanged.)
+    ns_a = np.minimum(ns_ab, ns_ca)
+    ns_b = np.minimum(ns_ab, ns_bc)
+    ns_c = np.minimum(ns_bc, ns_ca)
+
+    # Historical error for clock A is dev_a/sqrt(ns_ab); since ns_a equals
+    # ns_ab for the usual equal-length case this keeps the old values.
+    err_a = [d/np.sqrt(nn) for (d, nn) in zip(dev_a, ns_ab)]
+    err_b = [d/np.sqrt(nn) for (d, nn) in zip(dev_b, ns_b)]
+    err_c = [d/np.sqrt(nn) for (d, nn) in zip(dev_c, ns_c)]
+
+    return {
+        "taus": tau_ab,
+        "dev_ab": dev_ab, "dev_bc": dev_bc, "dev_ca": dev_ca,
+        "var_ab": var_ab, "var_bc": var_bc, "var_ca": var_ca,
+        "ns_ab": ns_ab, "ns_bc": ns_bc, "ns_ca": ns_ca,
+        "dev_a": dev_a, "dev_b": dev_b, "dev_c": dev_c,
+        "var_a": var_a, "var_b": var_b, "var_c": var_c,
+        "ns_a": ns_a, "ns_b": ns_b, "ns_c": ns_c,
+        "err_a": err_a, "err_b": err_b, "err_c": err_c,
+    }
+
+
 def three_cornered_hat_phase(phasedata_ab, phasedata_bc, phasedata_ca, rate, taus, function):
     """Three Cornered Hat Method
 
@@ -2259,6 +2581,13 @@ def three_cornered_hat_phase(phasedata_ab, phasedata_bc, phasedata_ca, rate, tau
     and similarly cyclic permutations for :math:`\\sigma^2_B` and
     :math:`\\sigma^2_C`
 
+    The solution is returned with its sign. If the three pairwise measurements
+    are not mutually compatible (i.e. they cannot be explained by three
+    independent clocks) a component may be negative. Such a component is
+    reported as zero in the non-negative deviation, but the signed value
+    remains available on the result object, so that the incompatibility is not
+    turned into an apparent "zero noise" component.
+
     Parameters
     ----------
     phasedata_ab: np.array
@@ -2276,37 +2605,94 @@ def three_cornered_hat_phase(phasedata_ab, phasedata_bc, phasedata_ca, rate, tau
 
     Returns
     -------
-    tau_ab: np.array
-        Tau values corresponding to output deviations
-    dev_a: np.array
-        List of computed values for clock A
+    (tau_ab, dev_a, err_a, ns_ab): ThreeCorneredHatResult
+        Tuple of the historical values for clock A. Besides the four tuple
+        entries, the result exposes the signed variance of all three clocks
+        for every tau:
+
+        * ``result.variance["A"|"B"|"C"]`` - signed variance components
+        * ``result.deviation["A"|"B"|"C"]`` - non-negative deviations
+        * ``result.ns["A"|"B"|"C"]`` - samples entering each component
+        * ``result.pairwise_variance`` / ``pairwise_deviation`` /
+          ``pairwise_ns`` keyed by ``"AB"``, ``"BC"``, ``"CA"``
+        * ``result["A"]`` etc. as a shortcut for the signed variance
+
+    See Also
+    --------
+    three_cornered_hat_phase_variance : returns the per-clock signed
+        variances directly as a tuple.
 
     References
     ----------
     * http://www.wriley.com/3-CornHat.htm
 
     """
-    (tau_ab, dev_ab, err_ab, ns_ab) = function(phasedata_ab,
-                                               data_type='phase',
-                                               rate=rate, taus=taus)
-    (tau_bc, dev_bc, err_bc, ns_bc) = function(phasedata_bc,
-                                               data_type='phase',
-                                               rate=rate, taus=taus)
-    (tau_ca, dev_ca, err_ca, ns_ca) = function(phasedata_ca,
-                                               data_type='phase',
-                                               rate=rate, taus=taus)
+    return ThreeCorneredHatResult(
+        _three_cornered_hat_components(phasedata_ab, phasedata_bc,
+                                       phasedata_ca, rate, taus, function))
 
-    var_ab = dev_ab * dev_ab
-    var_bc = dev_bc * dev_bc
-    var_ca = dev_ca * dev_ca
-    assert len(var_ab) == len(var_bc) == len(var_ca)
-    var_a = 0.5 * (var_ab + var_ca - var_bc)
 
-    var_a[var_a < 0] = 0  # don't return imaginary deviations (?)
-    dev_a = np.sqrt(var_a)
-    err_a = [d/np.sqrt(nn) for (d, nn) in zip(dev_a, ns_ab)]
+def three_cornered_hat_phase_variance(phasedata_ab, phasedata_bc, phasedata_ca,
+                                      rate, taus, function):
+    """Signed three-cornered-hat variance components for every clock.
 
-    return tau_ab, dev_a, err_a, ns_ab
+    This is the variance-oriented companion of :func:`three_cornered_hat_phase`.
+    Instead of returning only clock A's non-negative deviation it returns the
+    signed variance of clocks A, B and C together with the number of samples
+    that entered each component. The components are the cyclic solution of
+
+    .. math::
+
+        \\sigma^2_{A}  = {1 \\over 2} ( \\sigma^2_{AB} +
+        \\sigma^2_{CA} - \\sigma^2_{BC} )
+
+    (and cyclic permutations), evaluated without clamping negative values.
+    Adding the returned components of two clocks recovers the corresponding
+    measured pairwise variance, and rotating the three input measurements
+    rotates the returned components in the same way.
+
+    Parameters
+    ----------
+    phasedata_ab: np.array
+        phase measurements between clock A and B, in seconds
+    phasedata_bc: np.array
+        phase measurements between clock B and C, in seconds
+    phasedata_ca: np.array
+        phase measurements between clock C and A, in seconds
+    rate: float
+        The sampling rate for phase, in Hz
+    taus: np.array
+        The tau values for deviations, in seconds
+    function: allantools deviation function
+        The type of statistic to compute, e.g. allantools.oadev
+
+    Returns
+    -------
+    (taus, var_a, var_b, var_c, ns_a, ns_b, ns_c): ThreeCorneredHatVarianceResult
+        Signed variance of clock A, B and C and the number of samples that
+        entered each component for every averaging time. The result object
+        also offers ``result.variance``, ``result.deviation``,
+        ``result.ns`` and the pairwise measurements keyed by clock/pair
+        name.
+
+    See Also
+    --------
+    three_cornered_hat_phase : the historical interface, which additionally
+        keeps returning clock A's non-negative deviation.
+
+    References
+    ----------
+    * http://www.wriley.com/3-CornHat.htm
+
+    """
+    return ThreeCorneredHatVarianceResult(
+        _three_cornered_hat_components(phasedata_ab, phasedata_bc,
+                                       phasedata_ca, rate, taus, function))
+
+
+#: Aliases for :func:`three_cornered_hat_phase_variance`.
+three_cornered_hat_variance = three_cornered_hat_phase_variance
+three_cornered_hat_signed_variance = three_cornered_hat_phase_variance
 
 ########################################################################
 #

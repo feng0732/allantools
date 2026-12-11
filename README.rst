@@ -52,6 +52,7 @@ Function                                Description                             
 ``tierms()``                            Time Interval Error RMS
 ``gradev()``                            Gap resistant overlapping Allan deviation
 ``gcodev()``                            Groslambert Covariance                                 Improved three-corner-hat analysis
+``three_cornered_hat_phase()``          Three-cornered hat                                    Also returns signed per-clock variances
 =====================================   ====================================================   ====================================================
 
 Noise generators for creating synthetic datasets are also included:

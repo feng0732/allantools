@@ -36,7 +36,7 @@ import numpy
 class dev_realtime(object):
     """ Base-class for real-time statistics """
     def __init__(self, afs=[1], tau0=1.0, auto_afs=False, pts_per_decade=4):
-        self.x = []                         # phase time-series
+        self.x = []                         # phase time-series (seconds)
         self.afs = afs                      # averaging factor, tau = af*tau0
         self.auto_afs = auto_afs
         # logscpace will fail at >=6 (?), need to remove duplicates?
@@ -48,6 +48,9 @@ class dev_realtime(object):
             self.afs = numpy.array([1])
         self.dev = numpy.zeros(len(afs))    # resulting xDEV
         self.tau0 = tau0                     # time-interval between points
+        # reference frequency used to keep the integrated phase history
+        # numerically well conditioned (see add_frequency)
+        self.freq_ref = None
 
     def update_af(self):
         """ used in auto-AF mode,
@@ -76,10 +79,39 @@ class dev_realtime(object):
             # print "no new AF "
 
     def add_frequency(self, f):
-        """ add new frequency point, in units of Hz """
-        if not self.x:  # empty sequence
-            self.add_phase(0)  # initialize
-        self.add_phase(self.x[-1] + f)  # integration
+        """ add new frequency point, in units of fractional frequency
+            (dimensionless, same convention as the offline
+            ``data_type='freq'`` functions).
+
+        The samples are spaced by ``self.tau0`` seconds, so the
+        corresponding phase (time-error) increment is ``f*tau0``, matching
+        :func:`allantools.allantools.frequency2phase`.  At ``tau0 == 1``
+        this is the same integration as before.
+
+        A constant frequency offset only adds a linear ramp to the
+        integrated phase, which the second/third differences of the
+        Allan/Hadamard/Time deviations remove exactly (in exact
+        arithmetic).  The first received sample is used as a streaming
+        reference and subtracted before integration, so that a large
+        constant offset does not grow the phase history and mask small
+        frequency fluctuations through floating-point cancellation.
+        Calls to :meth:`add_phase` are unaffected and keep their
+        original phase-in-seconds meaning.
+        """
+        f = float(f)
+        if not self.x:  # empty sequence: frequency-first stream
+            self.freq_ref = f
+            self.add_phase(0)  # initialize phase origin at x[0] = 0
+            # first sample is the reference, so its increment is zero
+            increment = 0.0
+        elif self.freq_ref is None:
+            # phase samples were pushed via add_phase() first; integrate
+            # the frequency directly without a detrending reference
+            increment = f * self.tau0
+        else:
+            # integrate the offset-free frequency deviation over tau0
+            increment = (f - self.freq_ref) * self.tau0
+        self.add_phase(self.x[-1] + increment)
 
     def taus(self):
         """ return taus, in unit of seconds """
